@@ -7,6 +7,7 @@ import {
     Min,
   } from 'class-validator';
   
+  // Execute command // 
   export class ExecuteCommandJobDto {
     @IsString()
     @IsNotEmpty()

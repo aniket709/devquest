@@ -1,0 +1,42 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    bash \
+    coreutils \
+    findutils \
+    grep \
+    sed \
+    gawk \
+    util-linux \
+    procps \
+    file \
+    less \
+    nano \
+    tar \
+    gzip \
+    bzip2 \
+    xz-utils \
+    zip \
+    unzip \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create a non-root user for challenge execution.
+RUN groupadd --gid 10001 developer \
+    && useradd \
+        --uid 10001 \
+        --gid 10001 \
+        --create-home \
+        --shell /bin/bash \
+        developer
+
+RUN mkdir -p /workspace \
+    && chown developer:developer /workspace
+
+USER developer
+
+WORKDIR /workspace
+
+# Keep the container alive while commands are submitted.
+CMD ["sleep", "infinity"]

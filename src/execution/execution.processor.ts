@@ -1,0 +1,417 @@
+
+import { Logger } from '@nestjs/common';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Job,UnrecoverableError } from 'bullmq';
+
+import { PrismaService } from '../prisma/prisma.service';
+import { RedisLockService, AttemptLock } from '../redis/redis-lock.service';
+import { SandboxManagerService } from './sandbox/sandbox-manager.service';
+
+import { validateOrReject } from 'class-validator';
+import { ExecuteCommandJobDto } from './dto/execute-command-job.dto';
+
+// interface ExecuteCommandJobData {
+//   executionId: string;
+//   attemptId: string;
+//   userId: string;
+//   challengeId: string;
+//   sequence: number;
+//   command: string;
+// }
+
+@Processor('challenge-execution', { concurrency: 10 })
+export class ExecutionProcessor extends WorkerHost {
+  private readonly logger = new Logger(ExecutionProcessor.name);
+
+  private readonly lockTtlMs = 30_000;
+  private readonly lockRenewalIntervalMs = 10_000;
+  private readonly orderingTimeoutMs = 120_000;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redisLock: RedisLockService,
+    private readonly sandboxManager: SandboxManagerService,
+  ) {
+    super();
+  }
+
+  async process(job: Job<ExecuteCommandJobDto>): Promise<void> {
+    const data = await this.validateJobData(job.data);
+
+    const {
+      executionId,
+      attemptId,
+      sequence,
+      command,
+    } = data;
+
+    this.logger.log(
+      `Processing command ${executionId}, attempt ${attemptId}, sequence ${sequence}`,
+    );
+
+    let lock: AttemptLock | null = null;
+    let renewalTimer: ReturnType<typeof setInterval> | undefined;
+    let lockLost = false;
+
+    try {
+      lock = await this.acquireOrderedLock(attemptId, sequence);
+
+      renewalTimer = setInterval(async () => {
+        try {
+          const renewed = await this.redisLock.renew(
+            lock!,
+            this.lockTtlMs,
+          );
+
+          if (!renewed) {
+            lockLost = true;
+            this.logger.error(
+              `Execution lock lost for attempt ${attemptId}`,
+            );
+          }
+        } catch (error) {
+          lockLost = true;
+          this.logger.error(
+            `Failed to renew lock for attempt ${attemptId}`,
+            error instanceof Error ? error.stack : String(error),
+          );
+        }
+      }, this.lockRenewalIntervalMs);
+
+      const execution = await this.prisma.commandExecution.findUnique({
+        where: { id: executionId },
+        select: {
+          id: true,
+          attemptId: true,
+          sequence: true,
+          command: true,
+          status: true,
+        },
+      });
+
+      if (
+        !execution ||
+        execution.attemptId !== attemptId ||
+        execution.sequence !== sequence ||
+        execution.command !== command
+      ) {
+        throw new Error('Command execution record does not match the job');
+      }
+
+      if (execution.status === 'COMPLETED') {
+        this.logger.warn(`Execution ${executionId} already completed`);
+        return;
+      }
+
+      const sandboxId = await this.ensureSandboxSession(attemptId);
+
+      if (lockLost) {
+        throw new Error('Execution lock was lost before command execution');
+      }
+
+      await this.prisma.commandExecution.update({
+        where: { id: executionId },
+        data: {
+          status: 'RUNNING',
+          startedAt: new Date(),
+          stderr: null,
+          stdout: null,
+          exitCode: null,
+        },
+      });
+
+      await this.prisma.attemptExecutionSession.update({
+        where: { attemptId },
+        data: { status: 'RUNNING' },
+      });
+
+      const result = await this.sandboxManager.executeCommand(
+        sandboxId,
+        command,
+        {
+          timeoutMs: 10_000,
+        },
+      );
+
+      if (lockLost) {
+        throw new Error('Execution lock was lost during command execution');
+      }
+
+      await this.prisma.commandExecution.update({
+        where: { id: executionId },
+        data: {
+          status: 'COMPLETED',
+          stdout: result.stdout,
+          stderr: result.stderr,
+          exitCode: result.exitCode,
+          completedAt: new Date(),
+        },
+      });
+
+      await this.prisma.attemptExecutionSession.update({
+        where: { attemptId },
+        data: {
+          status: 'READY',
+          lastActivityAt: new Date(),
+          errorMessage: null,
+        },
+      });
+
+      this.logger.log(
+        `Command ${executionId} completed with exit code ${result.exitCode}`,
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : String(error);
+
+      const maxAttempts = job.opts.attempts ?? 1;
+      const isFinalAttempt =
+  error instanceof UnrecoverableError ||
+  job.attemptsMade + 1 >= maxAttempts;
+
+      this.logger.error(
+        `Command execution ${executionId} failed: ${message}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+
+      try {
+        await this.prisma.commandExecution.update({
+          where: { id: executionId },
+          data: {
+            status: isFinalAttempt ? 'FAILED' : 'QUEUED',
+            stderr: message,
+            completedAt: isFinalAttempt ? new Date() : null,
+          },
+        });
+
+      } catch (dbError) {
+        this.logger.error(
+          `Could not persist failure for ${executionId}`,
+          dbError instanceof Error ? dbError.stack : String(dbError),
+        );
+      }
+
+      throw error;
+    } finally {
+      if (renewalTimer) {
+        clearInterval(renewalTimer);
+      }
+
+      if (lock) {
+        try {
+          await this.redisLock.release(lock);
+        } catch (error) {
+          this.logger.error(
+            `Failed to release execution lock for ${attemptId}`,
+            error instanceof Error ? error.stack : String(error),
+          );
+        }
+      }
+    }
+  }
+
+
+  /**
+   * Serializes commands belonging to the same attempt.
+   * A later sequence releases the lock and waits for earlier commands.
+   */
+  private async acquireOrderedLock(
+    attemptId: string,
+    sequence: number,
+  ): Promise<AttemptLock> {
+    const deadline = Date.now() + this.orderingTimeoutMs;
+
+    while (Date.now() < deadline) {
+      const lock = await this.redisLock.acquire(
+        attemptId,
+        this.lockTtlMs,
+      );
+
+      if (!lock) {
+        await this.delay(250);
+        continue;
+      }
+
+      try {
+        const failedExecution =
+  await this.prisma.commandExecution.findFirst({
+    where: {
+      attemptId,
+      sequence: { lt: sequence },
+      status: 'FAILED',
+    },
+    select: {
+      sequence: true,
+    },
+    orderBy: { sequence: 'asc' },
+  });
+
+if (failedExecution) {
+  throw new UnrecoverableError(
+    `Cannot execute sequence ${sequence} because earlier sequence ${failedExecution.sequence} failed.`,
+  );
+}
+        const previousExecution =
+        await this.prisma.commandExecution.findFirst({
+          where: {
+            attemptId,
+            sequence: { lt: sequence },
+            status: {
+              in: ['QUEUED', 'RUNNING'],
+            },
+          },
+          select: {
+            id: true,
+            sequence: true,
+            status: true,
+          },
+          orderBy: { sequence: 'asc' },
+        });
+
+        if (!previousExecution) {
+          return lock;
+        }
+
+        await this.redisLock.release(lock);
+
+        this.logger.debug(
+          `Waiting for sequence ${previousExecution.sequence} before sequence ${sequence}`,
+        );
+      } catch (error) {
+        await this.redisLock.release(lock).catch(() => false);
+        throw error;
+      }
+
+      await this.delay(250);
+    }
+
+    throw new Error(
+      `Timed out waiting for earlier commands in attempt ${attemptId}`,
+    );
+  }
+
+ /**
+ * Ensures one recoverable sandbox exists for each challenge attempt.
+ *
+ * Existing containers are verified through the adapter before reuse.
+ * A missing or failed container is never silently replaced because doing
+ * so could destroy the user's previous terminal state.
+ */
+private async ensureSandboxSession(attemptId: string): Promise<string> {
+    const existingSession =
+      await this.prisma.attemptExecutionSession.findUnique({
+        where: { attemptId },
+      });
+  
+    if (existingSession?.status === 'FAILED') {
+      throw new Error(
+        `Sandbox session for attempt ${attemptId} has failed. ` +
+          'Automatic recreation is not allowed.',
+      );
+    }
+  
+    if (existingSession?.containerId) {
+      const session = await this.sandboxManager.getSession(
+        existingSession.containerId,
+      );
+  
+      if (!session) {
+        const message =
+          'Previously allocated sandbox no longer exists or is unavailable';
+  
+        await this.prisma.attemptExecutionSession.update({
+          where: { attemptId },
+          data: {
+            status: 'FAILED',
+            errorMessage: message,
+          },
+        });
+  
+        throw new Error(
+          `Sandbox recovery failed for attempt ${attemptId}: ${message}`,
+        );
+      }
+  
+      if (existingSession.status !== 'READY') {
+        await this.prisma.attemptExecutionSession.update({
+          where: { attemptId },
+          data: {
+            status: 'READY',
+            lastActivityAt: new Date(),
+            errorMessage: null,
+          },
+        });
+      }
+  
+      return session.sandboxId;
+    }
+  
+    if (
+      existingSession &&
+      existingSession.status !== 'PROVISIONING'
+    ) {
+      throw new Error(
+        `Cannot provision sandbox for attempt ${attemptId} ` +
+          `from status ${existingSession.status}`,
+      );
+    }
+  
+    await this.prisma.attemptExecutionSession.upsert({
+      where: { attemptId },
+      create: {
+        attemptId,
+        status: 'PROVISIONING',
+      },
+      update: {
+        status: 'PROVISIONING',
+        errorMessage: null,
+      },
+    });
+  
+    try {
+      const session = await this.sandboxManager.createSession(attemptId);
+  
+      await this.prisma.attemptExecutionSession.update({
+        where: { attemptId },
+        data: {
+          containerId: session.sandboxId,
+          status: 'READY',
+          lastActivityAt: new Date(),
+          errorMessage: null,
+        },
+      });
+  
+      return session.sandboxId;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : String(error);
+  
+      await this.prisma.attemptExecutionSession.update({
+        where: { attemptId },
+        data: {
+          status: 'FAILED',
+          errorMessage: message,
+        },
+      });
+  
+      throw error;
+    }
+  }
+
+  private async validateJobData(
+    data: unknown,
+  ): Promise<ExecuteCommandJobDto> {
+    const dto = Object.assign(new ExecuteCommandJobDto(), data);
+  
+    await validateOrReject(dto, {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+  
+    return dto;
+  }
+
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+}

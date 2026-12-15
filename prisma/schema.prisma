@@ -1,0 +1,251 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id            String  @id @default(cuid())
+  name          String
+  email         String  @unique
+  passwordHash  String?
+  googleId      String? @unique
+  emailVerified Boolean @default(false)
+
+  totalXp           Int                 @default(0)
+  challengeProgress ChallengeProgress[]
+  challengeAttempts ChallengeAttempt[]
+  xpTransactions    XPTransaction[]
+
+  sessions Session[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  refreshTokenHash String    @unique
+  expiresAt        DateTime
+  revokedAt        DateTime?
+
+  userAgent String?
+  ipAddress String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+enum Difficulty {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum ChallengeProgressStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+model ChallengeCategory {
+  id          String  @id @default(cuid())
+  name        String
+  slug        String  @unique
+  description String? @db.Text
+  sortOrder   Int     @default(0)
+  isPublished Boolean @default(true)
+
+  challenges Challenge[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Challenge {
+  id           String @id @default(cuid())
+  title        String
+  slug         String @unique
+  description  String @db.Text
+  instructions String @db.Text
+
+  difficulty Difficulty @default(BEGINNER)
+
+  categoryId String
+  category   ChallengeCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  xpReward                Int @default(50)
+  sortOrder               Int @default(0)
+  executionTimeoutSeconds Int @default(10)
+
+  isPublished Boolean @default(false)
+
+  progressRecords ChallengeProgress[]
+  attempts        ChallengeAttempt[]
+  xpTransactions  XPTransaction[]
+
+  hints ChallengeHint[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId, isPublished, sortOrder])
+  @@index([difficulty, isPublished])
+}
+
+model ChallengeHint {
+  id          String @id @default(cuid())
+  challengeId String
+  content     String @db.Text
+  sortOrder   Int    @default(0)
+
+  challenge Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([challengeId, sortOrder])
+}
+
+enum XPTransactionReason {
+  CHALLENGE_COMPLETED
+  HINT_USED
+  BONUS
+  ADMIN_ADJUSTMENT
+}
+
+enum ExecutionSessionStatus {
+  PROVISIONING
+  READY
+  RUNNING
+  STOPPED
+  FAILED
+}
+
+enum CommandExecutionStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model ChallengeProgress {
+  id          String @id @default(cuid())
+  userId      String
+  challengeId String
+
+  status        ChallengeProgressStatus @default(IN_PROGRESS)
+  bestScore     Int                     @default(0)
+  attemptsCount Int                     @default(0)
+  earnedXp      Int                     @default(0)
+
+  startedAt     DateTime  @default(now())
+  lastAttemptAt DateTime?
+  completedAt   DateTime?
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challenge Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, challengeId])
+  @@index([userId, status])
+  @@index([challengeId])
+}
+
+model ChallengeAttempt {
+  id          String @id @default(cuid())
+  userId      String
+  challengeId String
+
+  score       Int     @default(0)
+  isCompleted Boolean @default(false)
+
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  executionSession  AttemptExecutionSession?
+  commandExecutions CommandExecution[]
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challenge Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, challengeId])
+  @@index([challengeId, isCompleted])
+}
+
+model AttemptExecutionSession {
+  id        String                 @id @default(cuid())
+  attemptId String                 @unique
+  status    ExecutionSessionStatus @default(PROVISIONING)
+
+  containerId    String?   @unique
+  lastActivityAt DateTime?
+  errorMessage   String?   @db.Text
+
+  attempt ChallengeAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+}
+
+model XPTransaction {
+  id          String  @id @default(cuid())
+  userId      String
+  challengeId String?
+
+  amount         Int
+  reason         XPTransactionReason
+  idempotencyKey String              @unique
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challenge Challenge? @relation(fields: [challengeId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([challengeId])
+}
+
+model CommandExecution {
+  id        String @id @default(cuid())
+  attemptId String
+  sequence  Int
+
+  command String                 @db.Text
+  status  CommandExecutionStatus @default(QUEUED)
+
+  queueJobId String? @unique
+
+  stdout   String? @db.Text
+  stderr   String? @db.Text
+  exitCode Int?
+
+  startedAt   DateTime?
+  completedAt DateTime?
+
+  attempt ChallengeAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([attemptId, sequence])
+  @@index([attemptId, status])
+  @@index([attemptId, createdAt])
+}

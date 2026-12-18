@@ -47,5 +47,20 @@ async executeCommand(
     req.user.id,
   );
 }
+
+@Post(':attemptId/evaluate')
+@ApiOperation({
+  summary: 'Submit a challenge attempt for evaluation',
+  description: 'Queues filesystem checks against the attempt sandbox.',
+})
+async submitEvaluation(
+  @Param('attemptId') attemptId: string,
+  @Req() req: AuthenticatedRequest,
+) {
+  return this.attemptsService.submitEvaluation(
+    attemptId,
+    req.user.id,
+  );
+}
   }
   

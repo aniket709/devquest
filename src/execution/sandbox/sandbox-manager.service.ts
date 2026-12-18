@@ -11,6 +11,7 @@ import {
     SandboxCommandOptions,
     SandboxCommandResult,
     SandboxSession,
+    SandboxPathInspection,
   } from './sandbox.interface';
   
   @Injectable()
@@ -111,6 +112,65 @@ import {
           error instanceof Error ? error.stack : String(error),
         );
   
+        throw error;
+      }
+    }
+    async inspectPath(
+      sandboxId: string,
+      relativePath: string,
+    ): Promise<SandboxPathInspection> {
+      if (!sandboxId?.trim()) {
+        throw new BadRequestException('Sandbox ID is required');
+      }
+    
+      if (
+        !relativePath?.trim() ||
+        relativePath.startsWith('/') ||
+        relativePath.includes('\0')
+      ) {
+        throw new BadRequestException('A valid relative path is required');
+      }
+    
+      const segments = relativePath.split('/');
+    
+      if (
+        segments.some(
+          (segment) =>
+            segment === '..' ||
+            segment === '.' ||
+            segment === '',
+        )
+      ) {
+        throw new BadRequestException('Invalid filesystem path');
+      }
+    
+      try {
+        const result = await this.sandboxAdapter.inspectPath(
+          sandboxId,
+          relativePath,
+        );
+    
+        if (
+          !result ||
+          typeof result.exists !== 'boolean' ||
+          ![
+            'FILE',
+            'DIRECTORY',
+            'SYMLINK',
+            'OTHER',
+            'MISSING',
+          ].includes(result.type)
+        ) {
+          throw new Error('Sandbox adapter returned an invalid inspection result');
+        }
+    
+        return result;
+      } catch (error) {
+        this.logger.error(
+          `Filesystem inspection failed for sandbox ${sandboxId}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+    
         throw error;
       }
     }

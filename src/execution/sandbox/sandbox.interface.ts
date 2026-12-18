@@ -13,6 +13,21 @@ export interface SandboxSession {
     exitCode: number;
   }
   
+  export interface SandboxCommandResult {
+    stdout: string;
+    stderr: string;
+    exitCode: number;
+  }
+
+export interface SandboxPathInspection {
+  exists: boolean;
+  type: 'FILE' | 'DIRECTORY' | 'SYMLINK' | 'OTHER' | 'MISSING';
+  size: number | null;
+  permissions: string | null;
+  content: string | null;
+  linkTarget: string | null;
+}
+
   export abstract class SandboxAdapter {
     /**
      * Creates an isolated environment for one challenge attempt.
@@ -32,6 +47,16 @@ export interface SandboxSession {
       command: string,
       options: SandboxCommandOptions,
     ): Promise<SandboxCommandResult>;
+
+
+/**
+ * Inspects a path inside the attempt's workspace.
+ */
+abstract inspectPath(
+  sandboxId: string,
+  relativePath: string,
+): Promise<SandboxPathInspection>;
+
   
     /**
      * Terminates and cleans up an attempt environment.

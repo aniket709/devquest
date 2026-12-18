@@ -13,6 +13,7 @@ import {
     SandboxCommandOptions,
     SandboxCommandResult,
     SandboxSession,
+    SandboxPathInspection,
   } from './sandbox.interface';
   
   @Injectable()
@@ -290,6 +291,231 @@ import {
         exitCode,
       };
     }
+
+
+    async inspectPath(
+      sandboxId: string,
+      relativePath: string,
+    ): Promise<SandboxPathInspection> {
+      if (!sandboxId?.trim()) {
+        throw new Error('Sandbox ID is required');
+      }
+    
+      if (
+        !relativePath?.trim() ||
+        relativePath.startsWith('/') ||
+        relativePath.includes('\0')
+      ) {
+        throw new Error('A valid relative path is required');
+      }
+    
+      const segments = relativePath.split('/');
+    
+      if (
+        segments.some(
+          (segment) =>
+            segment === '..' ||
+            segment === '.' ||
+            segment === '',
+        )
+      ) {
+        throw new Error('Invalid filesystem path');
+      }
+    
+      const session = await this.getSession(sandboxId);
+    
+      if (!session) {
+        throw new Error(`Sandbox ${sandboxId} is not running`);
+      }
+    
+      const container = this.docker.getContainer(sandboxId);
+    
+      const inspectionScript = String.raw`
+    set -eu
+    
+    root="/workspace"
+    relative_path="$1"
+    path="$root/$relative_path"
+    
+    # Resolve the parent directory and prevent traversal outside workspace.
+    parent=$(realpath -e -- "$(dirname -- "$path")" 2>/dev/null) || {
+      printf '%s\n' '{"exists":false,"type":"MISSING","size":null,"permissions":null,"content":null,"linkTarget":null}'
+      exit 0
+    }
+    
+    case "$parent/" in
+      "$root/"*) ;;
+      *)
+        echo "Path escapes workspace" >&2
+        exit 1
+        ;;
+    esac
+    
+    # Missing paths return a consistent response.
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+      printf '%s\n' '{"exists":false,"type":"MISSING","size":null,"permissions":null,"content":null,"linkTarget":null}'
+      exit 0
+    fi
+    
+    # Detect symbolic links without following them.
+    if [ -L "$path" ]; then
+      link_target=$(readlink -- "$path")
+    
+      resolved=$(realpath -e -- "$path" 2>/dev/null) || {
+        echo "Broken symbolic link" >&2
+        exit 1
+      }
+    
+      case "$resolved" in
+        "$root"/*|"$root") ;;
+        *)
+          echo "Symbolic link escapes workspace" >&2
+          exit 1
+          ;;
+      esac
+    
+      file_type="SYMLINK"
+      size=$(stat -c '%s' -- "$path")
+      permissions=$(stat -c '%a' -- "$path")
+      content="null"
+    
+    elif [ -d "$path" ]; then
+      file_type="DIRECTORY"
+      size=$(stat -c '%s' -- "$path")
+      permissions=$(stat -c '%a' -- "$path")
+      link_target=""
+    
+      printf '{"exists":true,"type":"%s","size":%s,"permissions":"%s","content":null,"linkTarget":null}\n' \
+        "$file_type" "$size" "$permissions"
+      exit 0
+    
+    elif [ -f "$path" ]; then
+      file_type="FILE"
+      size=$(stat -c '%s' -- "$path")
+      permissions=$(stat -c '%a' -- "$path")
+      link_target=""
+    
+      if [ "$size" -le 65536 ]; then
+        content=$(base64 -w 0 -- "$path")
+        printf '{"exists":true,"type":"FILE","size":%s,"permissions":"%s","contentBase64":"%s","linkTarget":null}\n' \
+          "$size" "$permissions" "$content"
+        exit 0
+      fi
+    
+      printf '{"exists":true,"type":"FILE","size":%s,"permissions":"%s","content":null,"linkTarget":null}\n' \
+        "$size" "$permissions"
+      exit 0
+    
+    else
+      file_type="OTHER"
+      size=$(stat -c '%s' -- "$path")
+      permissions=$(stat -c '%a' -- "$path")
+      link_target=""
+    fi
+    
+    printf '{"exists":true,"type":"%s","size":%s,"permissions":"%s","content":null,"linkTarget":null}\n' \
+      "$file_type" "$size" "$permissions"
+    `;
+    
+      const exec = await container.exec({
+        Cmd: [
+          'timeout',
+          '5s',
+          'bash',
+          '-c',
+          inspectionScript,
+          'inspect',
+          relativePath,
+        ],
+        User: '10001:10001',
+        WorkingDir: '/workspace',
+        AttachStdout: true,
+        AttachStderr: true,
+        AttachStdin: false,
+        Tty: false,
+      });
+    
+      const stdoutChunks: Buffer[] = [];
+      const stderrChunks: Buffer[] = [];
+    
+      const stdoutCollector = new Writable({
+        write: (chunk: Buffer, _encoding, callback) => {
+          stdoutChunks.push(Buffer.from(chunk));
+          callback();
+        },
+      });
+    
+      const stderrCollector = new Writable({
+        write: (chunk: Buffer, _encoding, callback) => {
+          stderrChunks.push(Buffer.from(chunk));
+          callback();
+        },
+      });
+    
+      const stream = await exec.start({
+        hijack: true,
+        stdin: false,
+      });
+    
+      await new Promise<void>((resolve, reject) => {
+        stream.on('error', reject);
+        stream.on('end', resolve);
+    
+        this.docker.modem.demuxStream(
+          stream,
+          stdoutCollector,
+          stderrCollector,
+        );
+      });
+    
+      const inspection = await exec.inspect();
+    
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+    
+      if (inspection.ExitCode !== 0) {
+        throw new Error(
+          `Filesystem inspection failed: ${stderr || 'Unknown error'}`,
+        );
+      }
+    
+      let result: SandboxPathInspection;
+    
+      try {
+        const parsed = JSON.parse(stdout);
+    
+        // Decode file content returned as Base64.
+        if (parsed.contentBase64 !== undefined) {
+          parsed.content = Buffer.from(
+            parsed.contentBase64,
+            'base64',
+          ).toString('utf8');
+    
+          delete parsed.contentBase64;
+        }
+    
+        result = parsed as SandboxPathInspection;
+      } catch {
+        throw new Error('Invalid filesystem inspection response');
+      }
+    
+      if (
+        typeof result.exists !== 'boolean' ||
+        ![
+          'FILE',
+          'DIRECTORY',
+          'SYMLINK',
+          'OTHER',
+          'MISSING',
+        ].includes(result.type)
+      ) {
+        throw new Error('Sandbox returned an invalid inspection result');
+      }
+    
+      return result;
+    }
+    
+
   
     async destroySession(sandboxId: string): Promise<void> {
       try {

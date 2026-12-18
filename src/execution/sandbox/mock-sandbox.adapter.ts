@@ -6,6 +6,7 @@ import {
   SandboxCommandOptions,
   SandboxCommandResult,
   SandboxSession,
+  SandboxPathInspection,
 } from './sandbox.interface';
 
 @Injectable()
@@ -58,6 +59,34 @@ export class MockSandboxAdapter extends SandboxAdapter {
     };
   }
 
+  async inspectPath(
+    sandboxId: string,
+    relativePath: string,
+  ): Promise<SandboxPathInspection> {
+    if (!this.sessions.has(sandboxId)) {
+      throw new Error(`Sandbox ${sandboxId} does not exist`);
+    }
+  
+    if (!relativePath?.trim() || relativePath.startsWith('/')) {
+      throw new Error('A valid relative path is required');
+    }
+  
+    const segments = relativePath.split('/');
+  
+    if (segments.some((segment) => segment === '..' || segment === '')) {
+      throw new Error('Invalid path');
+    }
+  
+    return {
+      exists: false,
+      type: 'MISSING',
+      size: null,
+      permissions: null,
+      content: null,
+      linkTarget: null,
+    };
+  }
+  
   async destroySession(sandboxId: string): Promise<void> {
     if (!this.sessions.has(sandboxId)) {
       throw new Error(`Sandbox ${sandboxId} does not exist`);

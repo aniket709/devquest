@@ -25,7 +25,7 @@ export class ExecutionProcessor extends WorkerHost {
 
   private readonly lockTtlMs = 30_000;
   private readonly lockRenewalIntervalMs = 10_000;
-  private readonly orderingTimeoutMs = 120_000;
+  // private readonly orderingTimeoutMs = 120_000;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -50,32 +50,48 @@ export class ExecutionProcessor extends WorkerHost {
     );
 
     let lock: AttemptLock | null = null;
-    let renewalTimer: ReturnType<typeof setInterval> | undefined;
+    let renewalTimer: ReturnType<typeof setTimeout> | undefined;
+    let renewalInProgress: Promise<void> | null = null;
+    let heartbeatStopped = false;
     let lockLost = false;
 
     try {
-      lock = await this.acquireOrderedLock(attemptId, sequence);
-
-      renewalTimer = setInterval(async () => {
+      const renewLock = async (): Promise<void> => {
         try {
           const renewed = await this.redisLock.renew(
             lock!,
             this.lockTtlMs,
           );
-
+      
           if (!renewed) {
             lockLost = true;
+      
             this.logger.error(
               `Execution lock lost for attempt ${attemptId}`,
             );
           }
         } catch (error) {
           lockLost = true;
+      
           this.logger.error(
             `Failed to renew lock for attempt ${attemptId}`,
             error instanceof Error ? error.stack : String(error),
           );
+        } finally {
+          renewalInProgress = null;
+      
+          // Schedule another renewal only after this one finishes.
+          if (!heartbeatStopped && !lockLost) {
+            renewalTimer = setTimeout(() => {
+              renewalInProgress = renewLock();
+            }, this.lockRenewalIntervalMs);
+          }
         }
+      };
+      
+      // Schedule the first renewal.
+      renewalTimer = setTimeout(() => {
+        renewalInProgress = renewLock();
       }, this.lockRenewalIntervalMs);
 
       const execution = await this.prisma.commandExecution.findUnique({
@@ -192,11 +208,20 @@ export class ExecutionProcessor extends WorkerHost {
       }
 
       throw error;
-    } finally {
+    }
+    finally {
+      // Stop scheduling new heartbeat renewals.
+      heartbeatStopped = true;
+    
       if (renewalTimer) {
-        clearInterval(renewalTimer);
+        clearTimeout(renewalTimer);
       }
-
+    
+      // Wait for any ongoing renewal before releasing the lock.
+      if (renewalInProgress) {
+        await renewalInProgress;
+      }
+    
       if (lock) {
         try {
           await this.redisLock.release(lock);
@@ -211,84 +236,77 @@ export class ExecutionProcessor extends WorkerHost {
   }
 
 
-  /**
-   * Serializes commands belonging to the same attempt.
-   * A later sequence releases the lock and waits for earlier commands.
-   */
-  private async acquireOrderedLock(
-    attemptId: string,
-    sequence: number,
-  ): Promise<AttemptLock> {
-    const deadline = Date.now() + this.orderingTimeoutMs;
-
-    while (Date.now() < deadline) {
-      const lock = await this.redisLock.acquire(
-        attemptId,
-        this.lockTtlMs,
-      );
-
-      if (!lock) {
-        await this.delay(250);
-        continue;
-      }
-
-      try {
-        const failedExecution =
-  await this.prisma.commandExecution.findFirst({
-    where: {
-      attemptId,
-      sequence: { lt: sequence },
-      status: 'FAILED',
-    },
-    select: {
-      sequence: true,
-    },
-    orderBy: { sequence: 'asc' },
-  });
-
-if (failedExecution) {
-  throw new UnrecoverableError(
-    `Cannot execute sequence ${sequence} because earlier sequence ${failedExecution.sequence} failed.`,
+ 
+/**
+ * Serializes commands belonging to the same attempt.
+ *
+ * Acquires the lock once. If an earlier command is still pending,
+ * releases the lock and lets BullMQ retry this job later.
+ */
+private async acquireOrderedLock(
+  attemptId: string,
+  sequence: number,
+): Promise<AttemptLock> {
+  const lock = await this.redisLock.acquire(
+    attemptId,
+    this.lockTtlMs,
   );
-}
-        const previousExecution =
-        await this.prisma.commandExecution.findFirst({
-          where: {
-            attemptId,
-            sequence: { lt: sequence },
-            status: {
-              in: ['QUEUED', 'RUNNING'],
-            },
-          },
-          select: {
-            id: true,
-            sequence: true,
-            status: true,
-          },
-          orderBy: { sequence: 'asc' },
-        });
 
-        if (!previousExecution) {
-          return lock;
-        }
-
-        await this.redisLock.release(lock);
-
-        this.logger.debug(
-          `Waiting for sequence ${previousExecution.sequence} before sequence ${sequence}`,
-        );
-      } catch (error) {
-        await this.redisLock.release(lock).catch(() => false);
-        throw error;
-      }
-
-      await this.delay(250);
-    }
-
+  if (!lock) {
     throw new Error(
-      `Timed out waiting for earlier commands in attempt ${attemptId}`,
+      `Another command is currently executing for attempt ${attemptId}`,
     );
   }
+
+  try {
+    const failedExecution =
+      await this.prisma.commandExecution.findFirst({
+        where: {
+          attemptId,
+          sequence: { lt: sequence },
+          status: 'FAILED',
+        },
+        select: {
+          sequence: true,
+        },
+        orderBy: { sequence: 'asc' },
+      });
+
+    if (failedExecution) {
+      throw new UnrecoverableError(
+        `Cannot execute sequence ${sequence} because earlier sequence ${failedExecution.sequence} failed.`,
+      );
+    }
+
+    const previousExecution =
+      await this.prisma.commandExecution.findFirst({
+        where: {
+          attemptId,
+          sequence: { lt: sequence },
+          status: {
+            in: ['QUEUED', 'RUNNING'],
+          },
+        },
+        select: {
+          sequence: true,
+          status: true,
+        },
+        orderBy: { sequence: 'asc' },
+      });
+
+    if (previousExecution) {
+      throw new Error(
+        `Waiting for earlier command sequence ${previousExecution.sequence} to finish`,
+      );
+    }
+
+    return lock;
+  } catch (error) {
+    await this.redisLock.release(lock).catch(() => false);
+    throw error;
+  }
+}
+
 
  /**
  * Ensures one recoverable sandbox exists for each challenge attempt.
@@ -409,9 +427,5 @@ private async ensureSandboxSession(attemptId: string): Promise<string> {
     });
   
     return dto;
-  }
-
-  private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 }

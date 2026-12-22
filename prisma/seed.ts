@@ -1,7 +1,8 @@
 
 import 'dotenv/config';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../src/generated/prisma/client';
+import { Prisma, PrismaClient } from '../src/generated/prisma/client';
+import { challengeSeedConfigs } from '../src/evaluation/challenge-seed-config';
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -159,6 +160,13 @@ async function main() {
 
       const categoryId = categoryIds.get(categorySlug);
 
+      const challengeConfig = challengeSeedConfigs[slug];
+
+      if (!challengeConfig) {
+        throw new Error(
+          `Evaluation configuration missing for challenge: ${slug}`,
+        );
+      }
       if (!categoryId) {
         throw new Error(`Category not found: ${categorySlug}`);
       }
@@ -175,6 +183,13 @@ async function main() {
           sortOrder: index + 1,
           executionTimeoutSeconds: 10,
           isPublished: true,
+
+          evaluationType: challengeConfig.evaluationType,
+evaluationConfig:
+  challengeConfig.evaluationConfig as Prisma.InputJsonValue,
+workspaceConfig:
+  challengeConfig.workspaceConfig as Prisma.InputJsonValue,
+          
         },
         create: {
           slug,
@@ -187,6 +202,12 @@ async function main() {
           sortOrder: index + 1,
           executionTimeoutSeconds: 10,
           isPublished: true,
+
+          evaluationType: challengeConfig.evaluationType,
+evaluationConfig:
+  challengeConfig.evaluationConfig as Prisma.InputJsonValue,
+workspaceConfig:
+  challengeConfig.workspaceConfig as Prisma.InputJsonValue,
         },
       });
 

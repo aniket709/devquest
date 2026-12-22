@@ -6,6 +6,7 @@ import {
     Post,
     Req,
     UseGuards,
+    Get
   } from '@nestjs/common';
   import {
     ApiBearerAuth,
@@ -43,6 +44,42 @@ async executeCommand(
 ) {
   return this.attemptsService.executeCommand(
     dto,
+    attemptId,
+    req.user.id,
+  );
+}
+
+@Get('/:attemptId/executions/:executionId/status')
+async getExecutionStatus(
+  @Param('attemptId') attemptId: string,
+  @Param('executionId') executionId: string,
+) {
+  return this.attemptsService.getExecutionStatus(
+    attemptId,
+    executionId,
+  );
+}
+@Post(':attemptId/evaluate')
+@ApiOperation({
+  summary: 'Submit a challenge attempt for evaluation',
+  description: 'Queues filesystem checks against the attempt sandbox.',
+})
+async submitEvaluation(
+  @Param('attemptId') attemptId: string,
+  @Req() req: AuthenticatedRequest,
+) {
+  return this.attemptsService.submitEvaluation(
+    attemptId,
+    req.user.id,
+  );
+}
+
+@Get(':attemptId/evaluation-status')
+async getEvaluationStatus(
+  @Param('attemptId') attemptId: string,
+  @Req() req: AuthenticatedRequest,
+) {
+  return this.attemptsService.getEvaluationStatus(
     attemptId,
     req.user.id,
   );

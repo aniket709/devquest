@@ -11,6 +11,8 @@ import {
     SandboxCommandOptions,
     SandboxCommandResult,
     SandboxSession,
+    SandboxPathInspection,
+    SandboxFileEntry,
   } from './sandbox.interface';
   
   @Injectable()
@@ -114,6 +116,136 @@ import {
         throw error;
       }
     }
+    async inspectPath(
+      sandboxId: string,
+      relativePath: string,
+    ): Promise<SandboxPathInspection> {
+      if (!sandboxId?.trim()) {
+        throw new BadRequestException('Sandbox ID is required');
+      }
+    
+      if (
+        !relativePath?.trim() ||
+        relativePath.startsWith('/') ||
+        relativePath.includes('\0')
+      ) {
+        throw new BadRequestException('A valid relative path is required');
+      }
+    
+      const segments = relativePath.split('/');
+    
+      if (
+        segments.some(
+          (segment) =>
+            segment === '..' ||
+            segment === '.' ||
+            segment === '',
+        )
+      ) {
+        throw new BadRequestException('Invalid filesystem path');
+      }
+    
+      try {
+        const result = await this.sandboxAdapter.inspectPath(
+          sandboxId,
+          relativePath,
+        );
+    
+        if (
+          !result ||
+          typeof result.exists !== 'boolean' ||
+          ![
+            'FILE',
+            'DIRECTORY',
+            'SYMLINK',
+            'OTHER',
+            'MISSING',
+          ].includes(result.type)
+        ) {
+          throw new Error('Sandbox adapter returned an invalid inspection result');
+        }
+    
+        return result;
+      } catch (error) {
+        this.logger.error(
+          `Filesystem inspection failed for sandbox ${sandboxId}`,
+          error instanceof Error ? error.stack : String(error),
+        );
+    
+        throw error;
+      }
+    }
+
+async listFiles(
+  sandboxId: string,
+  relativePath: string,
+): Promise<SandboxFileEntry[]> {
+  if (!sandboxId?.trim()) {
+    throw new BadRequestException('Sandbox ID is required');
+  }
+
+  if (
+    relativePath !== '.' &&
+    (
+      !relativePath?.trim() ||
+      relativePath.startsWith('/') ||
+      relativePath.includes('\0')
+    )
+  ) {
+    throw new BadRequestException('A valid relative path is required');
+  }
+
+  if (
+    relativePath !== '.' &&
+    relativePath.split('/').some(
+      (segment) =>
+        segment === '..' ||
+        segment === '.' ||
+        segment === '',
+    )
+  ) {
+    throw new BadRequestException('Invalid filesystem path');
+  }
+
+  try {
+    const results = await this.sandboxAdapter.listFiles(
+      sandboxId,
+      relativePath,
+    );
+
+    if (!Array.isArray(results) || results.length > 1000) {
+      throw new Error('Invalid filesystem listing result');
+    }
+
+    for (const entry of results) {
+      if (
+        !entry ||
+        typeof entry.path !== 'string' ||
+        !['FILE', 'DIRECTORY', 'SYMLINK', 'OTHER'].includes(entry.type) ||
+        !Number.isSafeInteger(entry.size) ||
+        !Number.isSafeInteger(entry.modifiedAtMs) ||
+        !Number.isSafeInteger(entry.inode) ||
+        typeof entry.permissions !== 'string' ||
+        !(
+          entry.linkTarget === null ||
+          typeof entry.linkTarget === 'string'
+        )
+      ) {
+        throw new Error('Sandbox adapter returned invalid file metadata');
+      }
+    }
+
+    return results;
+  } catch (error) {
+    this.logger.error(
+      `Recursive filesystem inspection failed for sandbox ${sandboxId}`,
+      error instanceof Error ? error.stack : String(error),
+    );
+
+    throw error;
+  }
+}
+
   
     async destroySession(sandboxId: string): Promise<void> {
       if (!sandboxId?.trim()) {

@@ -1,4 +1,3 @@
-
 import {
     Injectable,
     BadRequestException,
@@ -25,7 +24,6 @@ import {
   
   import { validateLinuxFilesystemConfig } from '../evaluation-config.validator';
   import { ChallengeEvaluator } from '../interfaces/challenge-evaluator.interface';
-  
   @Injectable()
   export class LinuxFilesystemEvaluator implements ChallengeEvaluator {
     readonly type = ChallengeEvaluationType.LINUX_FILESYSTEM;
@@ -210,18 +208,18 @@ import {
   
           break;
   
-        case FilesystemCheckType.FILE_PERMISSIONS:
-          passed =
-            inspection.exists &&
-            inspection.type === 'FILE' &&
-            inspection.permissions === check.expectedPermissions;
-  
-          message = passed
-            ? 'File permissions match'
-            : 'File permissions do not match';
-  
-          break;
-  
+          case FilesystemCheckType.FILE_PERMISSIONS:
+            passed =
+              inspection.exists &&
+              (inspection.type === 'FILE' ||
+                inspection.type === 'DIRECTORY') &&
+              inspection.permissions === check.expectedPermissions;
+          
+            message = passed
+              ? 'Permissions match'
+              : 'Expected permissions do not match';
+          
+            break;
         default:
           throw new BadRequestException(
             `Unsupported filesystem check: ${check.type}`,

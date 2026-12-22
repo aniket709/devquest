@@ -51,6 +51,7 @@ export class AttemptsService {
           userId: true,
           challengeId: true,
           isCompleted: true,
+          evaluationStatus: true,
         },
       });
 
@@ -120,6 +121,43 @@ export class AttemptsService {
       },
     };
   }
+  async getExecutionStatus(attemptId: string, executionId: string) {
+    if (!attemptId?.trim() || !executionId?.trim()) {
+      throw new BadRequestException(
+        'Both attemptId and executionId are required.',
+      );
+    }
+  
+    const execution = await this.prisma.commandExecution.findFirst({
+      where: {
+        id: executionId,
+        attemptId: attemptId,
+      },
+      select: {
+        id: true,
+        attemptId: true,
+        sequence: true,
+        command: true,
+        status: true,
+        stdout: true,
+        stderr: true,
+        exitCode: true,
+        startedAt: true,
+        completedAt: true,
+      },
+    });
+  
+    if (!execution) {
+      throw new NotFoundException(
+        'Execution not found for the provided attemptId.',
+      );
+    }
+  
+    return {
+      message: 'Execution status fetched successfully.',
+      data: execution,
+    };
+  }
   async submitEvaluation(attemptId: string, userId: string) {
     if (!attemptId?.trim()) {
       throw new BadRequestException('Attempt ID is required');
@@ -146,7 +184,7 @@ export class AttemptsService {
       const attempt = await tx.challengeAttempt.findUnique({
         where: { id: attemptId },
         select: {
-          id: true,
+          id: true, 
           isCompleted: true,
           evaluationStatus: true,
           challenge: {
@@ -171,7 +209,7 @@ export class AttemptsService {
       if (attempt.isCompleted) {
         throw new ConflictException('Attempt is already completed');
       }
-  
+      
       if (attempt.challenge.evaluationType === 'NONE' ||
           !attempt.challenge.evaluationConfig) {
         throw new ConflictException(
@@ -238,5 +276,48 @@ export class AttemptsService {
         },
       };
     });
+  }
+
+  async getEvaluationStatus(attemptId: string, userId: string) {
+    if (!attemptId?.trim()) {
+      throw new BadRequestException('Attempt ID is required');
+    }
+  
+    if (!userId?.trim()) {
+      throw new BadRequestException('Authenticated user ID is required');
+    }
+  
+    const attempt = await this.prisma.challengeAttempt.findFirst({
+      where: {
+        id: attemptId,
+        userId,
+      },
+      select: {
+        id: true,
+        evaluationStatus: true,
+        evaluationResult: true,
+        evaluationSubmittedAt: true,
+        evaluationCompletedAt: true,
+        score: true,
+        isCompleted: true,
+      },
+    });
+  
+    if (!attempt) {
+      throw new NotFoundException('Challenge attempt not found');
+    }
+  
+    return {
+      message: 'Evaluation status fetched successfully',
+      data: {
+        attemptId: attempt.id,
+        evaluationStatus: attempt.evaluationStatus,
+        evaluationResult: attempt.evaluationResult,
+        evaluationSubmittedAt: attempt.evaluationSubmittedAt,
+        evaluationCompletedAt: attempt.evaluationCompletedAt,
+        score: attempt.score,
+        isCompleted: attempt.isCompleted,
+      },
+    };
   }
 }

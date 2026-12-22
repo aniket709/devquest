@@ -5,6 +5,7 @@ import { Job } from 'bullmq';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { LinuxFilesystemEvaluator } from './evaluators/linux-filesystem.evaluator';
+import { EvaluationRegistry } from './evaluation.registry';
 
 interface EvaluateAttemptJob {
   attemptId: string;
@@ -16,7 +17,7 @@ export class EvaluationProcessor extends WorkerHost {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly evaluator: LinuxFilesystemEvaluator,
+    private readonly evaluationRegistry: EvaluationRegistry,
   ) {
     super();
   }
@@ -67,12 +68,13 @@ export class EvaluationProcessor extends WorkerHost {
       );
     }
 
-    if (
-      attempt.challenge.evaluationType !== 'LINUX_FILESYSTEM' ||
-      !attempt.challenge.evaluationConfig
-    ) {
-      throw new Error(`Invalid evaluation configuration for ${attemptId}`);
+    if (!attempt.challenge.evaluationConfig) {
+      throw new Error(`Missing evaluation configuration for ${attemptId}`);
     }
+    
+    const evaluator = this.evaluationRegistry.getEvaluator(
+      attempt.challenge.evaluationType,
+    );
 
     await this.prisma.challengeAttempt.update({
       where: { id: attemptId },
@@ -82,7 +84,7 @@ export class EvaluationProcessor extends WorkerHost {
     this.logger.log(`Evaluating attempt ${attemptId}`);
 
     // Infrastructure errors are allowed to reach BullMQ for retry.
-    const result = await this.evaluator.evaluate(
+    const result = await evaluator.evaluate(
       attemptId,
       attempt.challenge.evaluationConfig,
     );

@@ -76,8 +76,10 @@ model ChallengeCategory {
 
 enum ChallengeEvaluationType {
   LINUX_FILESYSTEM
+  LINUX_COMMAND_OUTPUT
+  LINUX_ARCHIVE
+  LINUX_PROCESS
   NONE
-
 }
 
 enum ChallengeEvaluationStatus {
@@ -99,6 +101,8 @@ model Challenge {
 
   evaluationType   ChallengeEvaluationType @default(NONE)
   evaluationConfig Json?
+
+  workspaceConfig Json?
 
   categoryId String
   category   ChallengeCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)

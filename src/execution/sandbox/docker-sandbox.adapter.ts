@@ -14,6 +14,7 @@ import {
     SandboxCommandResult,
     SandboxSession,
     SandboxPathInspection,
+    SandboxFileEntry,
   } from './sandbox.interface';
   
   @Injectable()
@@ -334,8 +335,27 @@ import {
     set -eu
     
     root="/workspace"
-    relative_path="$1"
-    path="$root/$relative_path"
+state_file="/tmp/.devquest-cwd"
+
+current_dir="$root"
+
+if [ -f "$state_file" ]; then
+  IFS= read -r current_dir < "$state_file" || true
+fi
+
+current_dir=$(realpath -e -- "$current_dir")
+
+case "$current_dir/" in
+  "$root/"*) ;;
+  *)
+    echo "Current directory escapes workspace" >&2
+    exit 1
+    ;;
+esac
+
+relative_path="$1"
+path="$current_dir/$relative_path"
+
     
     # Resolve the parent directory and prevent traversal outside workspace.
     parent=$(realpath -e -- "$(dirname -- "$path")" 2>/dev/null) || {
@@ -374,10 +394,10 @@ import {
           ;;
       esac
     
-      file_type="SYMLINK"
-      size=$(stat -c '%s' -- "$path")
-      permissions=$(stat -c '%a' -- "$path")
-      content="null"
+    file_type="SYMLINK"
+size=$(stat -c '%s' -- "$path")
+permissions=$(stat -c '%a' -- "$path")
+link_target_base64=$(printf '%s' "$link_target" | base64 -w 0)
     
     elif [ -d "$path" ]; then
       file_type="DIRECTORY"
@@ -413,8 +433,13 @@ import {
       link_target=""
     fi
     
-    printf '{"exists":true,"type":"%s","size":%s,"permissions":"%s","content":null,"linkTarget":null}\n' \
-      "$file_type" "$size" "$permissions"
+    if [ "$file_type" = "SYMLINK" ]; then
+  printf '{"exists":true,"type":"SYMLINK","size":%s,"permissions":"%s","content":null,"linkTargetBase64":"%s"}\n' \
+    "$size" "$permissions" "$link_target_base64"
+else
+  printf '{"exists":true,"type":"%s","size":%s,"permissions":"%s","content":null,"linkTarget":null}\n' \
+    "$file_type" "$size" "$permissions"
+fi
     `;
     
       const exec = await container.exec({
@@ -493,6 +518,15 @@ import {
     
           delete parsed.contentBase64;
         }
+
+        if (parsed.linkTargetBase64 !== undefined) {
+          parsed.linkTarget = Buffer.from(
+            parsed.linkTargetBase64,
+            'base64',
+          ).toString('utf8');
+        
+          delete parsed.linkTargetBase64;
+        }
     
         result = parsed as SandboxPathInspection;
       } catch {
@@ -515,6 +549,269 @@ import {
       return result;
     }
     
+   
+async listFiles(
+  sandboxId: string,
+  relativePath: string,
+): Promise<SandboxFileEntry[]> {
+  if (!sandboxId?.trim()) {
+    throw new Error('Sandbox ID is required');
+  }
+
+  if (
+    relativePath !== '.' &&
+    (
+      !relativePath?.trim() ||
+      relativePath.startsWith('/') ||
+      relativePath.includes('\0')
+    )
+  ) {
+    throw new Error('A valid relative path is required');
+  }
+
+  if (
+    relativePath !== '.' &&
+    relativePath.split('/').some(
+      (segment) =>
+        segment === '..' ||
+        segment === '.' ||
+        segment === '',
+    )
+  ) {
+    throw new Error('Invalid filesystem path');
+  }
+
+  const session = await this.getSession(sandboxId);
+
+  if (!session) {
+    throw new Error(`Sandbox ${sandboxId} is not running`);
+  }
+
+  const container = this.docker.getContainer(sandboxId);
+
+  const inspectionScript = String.raw`
+set -euo pipefail
+
+workspace="/workspace"
+state_file="/tmp/.devquest-cwd"
+
+current_dir="$workspace"
+
+if [ -f "$state_file" ]; then
+  IFS= read -r current_dir < "$state_file" || true
+fi
+
+current_dir=$(realpath -e -- "$current_dir")
+
+case "$current_dir/" in
+  "$workspace/"*) ;;
+  *)
+    echo "Current directory escapes workspace" >&2
+    exit 1
+    ;;
+esac
+
+relative_path="$1"
+
+if [ "$relative_path" = "." ]; then
+  target="$current_dir"
+else
+  target=$(realpath -e -- "$current_dir/$relative_path")
+fi
+
+case "$target/" in
+  "$workspace/"*) ;;
+  *)
+    echo "Inspection path escapes workspace" >&2
+    exit 1
+    ;;
+esac
+
+if [ ! -d "$target" ]; then
+  echo "Inspection target is not a directory" >&2
+  exit 1
+fi
+
+# Do not follow symbolic links during recursive traversal.
+# Maximum depth: 20.
+# Maximum entries: 1000.
+
+entry_count=0
+
+find "$target" \
+  -mindepth 1 \
+  -maxdepth 20 \
+  -print0 |
+while IFS= read -r -d '' entry; do
+
+  entry_count=$((entry_count + 1))
+
+  if [ "$entry_count" -gt 1000 ]; then
+    echo "Filesystem inspection exceeded entry limit" >&2
+    exit 1
+  fi
+
+  relative_entry="${'${'}entry#"$target"/}"
+
+  if [ -L "$entry" ]; then
+    file_type="SYMLINK"
+    link_target=$(readlink -- "$entry")
+  elif [ -d "$entry" ]; then
+    file_type="DIRECTORY"
+    link_target=""
+  elif [ -f "$entry" ]; then
+    file_type="FILE"
+    link_target=""
+  else
+    file_type="OTHER"
+    link_target=""
+  fi
+
+  metadata=$(stat -c '%s|%a|%Y|%i' -- "$entry")
+
+  IFS='|' read -r size permissions modified_at inode <<< "$metadata"
+
+  encoded_path=$(printf '%s' "$relative_entry" | base64 -w 0)
+  encoded_target=$(printf '%s' "$link_target" | base64 -w 0)
+
+  printf '%s|%s|%s|%s|%s|%s|%s\n' \
+    "$encoded_path" \
+    "$file_type" \
+    "$size" \
+    "$permissions" \
+    "$modified_at" \
+    "$inode" \
+    "$encoded_target"
+
+done
+`;
+
+  const exec = await container.exec({
+    Cmd: [
+      'timeout',
+      '10s',
+      'bash',
+      '-c',
+      inspectionScript,
+      'list-files',
+      relativePath,
+    ],
+    User: '10001:10001',
+    WorkingDir: '/workspace',
+    AttachStdout: true,
+    AttachStderr: true,
+    AttachStdin: false,
+    Tty: false,
+  });
+
+  const stdoutChunks: Buffer[] = [];
+  const stderrChunks: Buffer[] = [];
+
+  const stdoutCollector = new Writable({
+    write: (chunk: Buffer, _encoding, callback) => {
+      stdoutChunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+
+  const stderrCollector = new Writable({
+    write: (chunk: Buffer, _encoding, callback) => {
+      stderrChunks.push(Buffer.from(chunk));
+      callback();
+    },
+  });
+
+  const stream = await exec.start({
+    hijack: true,
+    stdin: false,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    stream.on('error', reject);
+    stream.on('end', resolve);
+
+    this.docker.modem.demuxStream(
+      stream,
+      stdoutCollector,
+      stderrCollector,
+    );
+  });
+
+  const inspection = await exec.inspect();
+
+  const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+  const stderr = Buffer.concat(stderrChunks).toString('utf8');
+
+  if (inspection.ExitCode !== 0) {
+    throw new Error(
+      `Recursive filesystem inspection failed: ${
+        stderr || 'Unknown error'
+      }`,
+    );
+  }
+
+  const lines = stdout
+    .split('\n')
+    .filter((line) => line.length > 0);
+
+  // if (lines.length > 1000) {
+  //   throw new Error('Filesystem inspection exceeded entry limit');
+  // }
+
+  return lines.map((line): SandboxFileEntry => {
+    const parts = line.split('|');
+    
+
+    if (parts.length !== 7) {
+      throw new Error('Invalid filesystem entry response');
+    }
+
+    const [
+      encodedPath,
+      type,
+      rawSize,
+      permissions,
+      rawModifiedAt,
+      rawInode,
+      encodedTarget,
+    ] = parts;
+
+    const size = Number(rawSize);
+const modifiedAt = Number(rawModifiedAt);
+const inode = Number(rawInode);
+
+const decodedPath = Buffer.from(encodedPath, 'base64').toString('utf8');
+
+if (
+  !decodedPath ||
+  decodedPath.startsWith('/') ||
+  decodedPath.includes('\0') ||
+  decodedPath.split('/').some(
+    (segment) => segment === '..' || segment === '' || segment === '.',
+  ) ||
+  !['FILE', 'DIRECTORY', 'SYMLINK', 'OTHER'].includes(type) ||
+  !Number.isSafeInteger(size) ||
+  size < 0 ||
+  !Number.isSafeInteger(modifiedAt) ||
+  !Number.isSafeInteger(inode) ||
+  !/^[0-7]{3,4}$/.test(permissions)
+) {
+  throw new Error('Invalid filesystem metadata');
+}
+
+    return {
+      path: decodedPath,
+      type: type as SandboxFileEntry['type'],
+      size,
+      permissions,
+      modifiedAtMs: modifiedAt * 1000,
+      inode,
+      linkTarget: encodedTarget
+        ? Buffer.from(encodedTarget, 'base64').toString('utf8')
+        : null,
+    };
+  });
+}
 
   
     async destroySession(sandboxId: string): Promise<void> {

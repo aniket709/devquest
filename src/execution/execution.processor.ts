@@ -2,7 +2,6 @@
 import { Logger } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job,UnrecoverableError } from 'bullmq';
-
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisLockService, AttemptLock } from '../redis/redis-lock.service';
 import { SandboxManagerService } from './sandbox/sandbox-manager.service';
@@ -10,14 +9,8 @@ import { SandboxManagerService } from './sandbox/sandbox-manager.service';
 import { validateOrReject } from 'class-validator';
 import { ExecuteCommandJobDto } from './dto/execute-command-job.dto';
 
-// interface ExecuteCommandJobData {
-//   executionId: string;
-//   attemptId: string;
-//   userId: string;
-//   challengeId: string;
-//   sequence: number;
-//   command: string;
-// }
+import { WorkspaceInitializerService } from './workspace/workspace-initializer.service';
+
 
 @Processor('challenge-execution', { concurrency: 10 })
 export class ExecutionProcessor extends WorkerHost {
@@ -31,12 +24,17 @@ export class ExecutionProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly redisLock: RedisLockService,
     private readonly sandboxManager: SandboxManagerService,
+    private readonly workspaceInitializer: WorkspaceInitializerService,
   ) {
     super();
   }
 
   async process(job: Job<ExecuteCommandJobDto>): Promise<void> {
     const data = await this.validateJobData(job.data);
+
+    this.logger.log(
+      `[JOB RECEIVED] Job ID: ${job.id} | Attempt ID: ${data.attemptId}`,
+    );
 
     const {
       executionId,
@@ -45,6 +43,9 @@ export class ExecutionProcessor extends WorkerHost {
       command,
     } = data;
 
+    this.logger.log(`[COMMAND DETAILS] Execution ID: ${executionId}`);
+    this.logger.log(`[COMMAND DETAILS] Sequence: ${sequence}`);
+    this.logger.log(`[COMMAND DETAILS] Command: ${command}`);
     this.logger.log(
       `Processing command ${executionId}, attempt ${attemptId}, sequence ${sequence}`,
     );
@@ -140,6 +141,9 @@ export class ExecutionProcessor extends WorkerHost {
         where: { attemptId },
         data: { status: 'RUNNING' },
       });
+    
+      this.logger.log(`[EXECUTING] ${command}`);
+      this.logger.log(`[EXECUTING] Sandbox ID: ${sandboxId}`);
 
       const result = await this.sandboxManager.executeCommand(
         sandboxId,
@@ -176,6 +180,9 @@ export class ExecutionProcessor extends WorkerHost {
       this.logger.log(
         `Command ${executionId} completed with exit code ${result.exitCode}`,
       );
+      this.logger.log(`[EXECUTION RESULT] Exit code: ${result.exitCode}`);
+       this.logger.log(`[EXECUTION RESULT] stdout: ${result.stdout}`);
+       this.logger.log(`[EXECUTION RESULT] stderr: ${result.stderr}`);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : String(error);
@@ -234,6 +241,8 @@ export class ExecutionProcessor extends WorkerHost {
       }
     }
   }
+
+  
 
 
  
@@ -306,8 +315,6 @@ private async acquireOrderedLock(
     throw error;
   }
 }
-
-
  /**
  * Ensures one recoverable sandbox exists for each challenge attempt.
  *
@@ -315,95 +322,153 @@ private async acquireOrderedLock(
  * A missing or failed container is never silently replaced because doing
  * so could destroy the user's previous terminal state.
  */
+// private async ensureSandboxSession(attemptId: string): Promise<string> {
+//     const existingSession =
+//       await this.prisma.attemptExecutionSession.findUnique({
+//         where: { attemptId },
+//       });
+  
+//     if (existingSession?.status === 'FAILED') {
+//       throw new Error(
+//         `Sandbox session for attempt ${attemptId} has failed. ` +
+//           'Automatic recreation is not allowed.',
+//       );
+//     }
+  
+//     if (existingSession?.containerId) {
+//       const session = await this.sandboxManager.getSession(
+//         existingSession.containerId,
+//       );
+  
+//       if (!session) {
+//         const message =
+//           'Previously allocated sandbox no longer exists or is unavailable';
+  
+//         await this.prisma.attemptExecutionSession.update({
+//           where: { attemptId },
+//           data: {
+//             status: 'FAILED',
+//             errorMessage: message,
+//           },
+//         });
+  
+//         throw new Error(
+//           `Sandbox recovery failed for attempt ${attemptId}: ${message}`,
+//         );
+//       }
+  
+//       if (existingSession.status !== 'READY') {
+//         await this.prisma.attemptExecutionSession.update({
+//           where: { attemptId },
+//           data: {
+//             status: 'READY',
+//             lastActivityAt: new Date(),
+//             errorMessage: null,
+//           },
+//         });
+//       }
+  
+//       return session.sandboxId;
+//     }
+  
+//     if (
+//       existingSession &&
+//       existingSession.status !== 'PROVISIONING'
+//     ) {
+//       throw new Error(
+//         `Cannot provision sandbox for attempt ${attemptId} ` +
+//           `from status ${existingSession.status}`,
+//       );
+//     }
+  
+//     await this.prisma.attemptExecutionSession.upsert({
+//       where: { attemptId },
+//       create: {
+//         attemptId,
+//         status: 'PROVISIONING',
+//       },
+//       update: {
+//         status: 'PROVISIONING',
+//         errorMessage: null,
+//       },
+//     });
+  
+//     try {
+//       const session = await this.sandboxManager.createSession(attemptId);
+  
+//       await this.prisma.attemptExecutionSession.update({
+//         where: { attemptId },
+//         data: {
+//           containerId: session.sandboxId,
+//           status: 'READY',
+//           lastActivityAt: new Date(),
+//           errorMessage: null,
+//         },
+//       });
+  
+//       return session.sandboxId;
+//     } catch (error) {
+//       const message =
+//         error instanceof Error ? error.message : String(error);
+  
+//       await this.prisma.attemptExecutionSession.update({
+//         where: { attemptId },
+//         data: {
+//           status: 'FAILED',
+//           errorMessage: message,
+//         },
+//       });
+  
+//       throw error;
+//     }
+//   }
+
 private async ensureSandboxSession(attemptId: string): Promise<string> {
-    const existingSession =
-      await this.prisma.attemptExecutionSession.findUnique({
-        where: { attemptId },
-      });
-  
-    if (existingSession?.status === 'FAILED') {
-      throw new Error(
-        `Sandbox session for attempt ${attemptId} has failed. ` +
-          'Automatic recreation is not allowed.',
-      );
-    }
-  
-    if (existingSession?.containerId) {
-      const session = await this.sandboxManager.getSession(
-        existingSession.containerId,
-      );
-  
-      if (!session) {
-        const message =
-          'Previously allocated sandbox no longer exists or is unavailable';
-  
-        await this.prisma.attemptExecutionSession.update({
-          where: { attemptId },
-          data: {
-            status: 'FAILED',
-            errorMessage: message,
-          },
-        });
-  
-        throw new Error(
-          `Sandbox recovery failed for attempt ${attemptId}: ${message}`,
-        );
-      }
-  
-      if (existingSession.status !== 'READY') {
-        await this.prisma.attemptExecutionSession.update({
-          where: { attemptId },
-          data: {
-            status: 'READY',
-            lastActivityAt: new Date(),
-            errorMessage: null,
-          },
-        });
-      }
-  
-      return session.sandboxId;
-    }
-  
-    if (
-      existingSession &&
-      existingSession.status !== 'PROVISIONING'
-    ) {
-      throw new Error(
-        `Cannot provision sandbox for attempt ${attemptId} ` +
-          `from status ${existingSession.status}`,
-      );
-    }
-  
-    await this.prisma.attemptExecutionSession.upsert({
-      where: { attemptId },
-      create: {
-        attemptId,
-        status: 'PROVISIONING',
-      },
-      update: {
-        status: 'PROVISIONING',
-        errorMessage: null,
-      },
-    });
-  
-    try {
-      const session = await this.sandboxManager.createSession(attemptId);
-  
-      await this.prisma.attemptExecutionSession.update({
-        where: { attemptId },
-        data: {
-          containerId: session.sandboxId,
-          status: 'READY',
-          lastActivityAt: new Date(),
-          errorMessage: null,
+  const attempt = await this.prisma.challengeAttempt.findUnique({
+    where: { id: attemptId },
+    select: {
+      challenge: {
+        select: {
+          workspaceConfig: true,
         },
-      });
-  
-      return session.sandboxId;
-    } catch (error) {
+      },
+    },
+  });
+
+  if (!attempt) {
+    throw new Error(`Challenge attempt ${attemptId} not found`);
+  }
+
+  const workspaceConfig = attempt.challenge.workspaceConfig;
+
+  this.logger.log(`[SANDBOX] Checking session for attempt ${attemptId}`);
+  const existingSession =
+    await this.prisma.attemptExecutionSession.findUnique({
+      where: { attemptId },
+    });
+
+  if (existingSession?.status === 'FAILED') {
+    throw new Error(
+      `Sandbox session for attempt ${attemptId} has failed. ` +
+        'Automatic recreation is not allowed.',
+    );
+  }
+
+
+
+  // Recover an existing container.
+  if (existingSession?.containerId) {
+    this.logger.log(
+      `[SANDBOX] Reusing existing container: ${existingSession.containerId}`,
+    )
+    const session = await this.sandboxManager.getSession(
+      existingSession.containerId,
+    );
+
+    if (!session) {
       const message =
-        error instanceof Error ? error.message : String(error);
-  
+        'Previously allocated sandbox no longer exists or is unavailable';
+
       await this.prisma.attemptExecutionSession.update({
         where: { attemptId },
         data: {
@@ -411,11 +476,99 @@ private async ensureSandboxSession(attemptId: string): Promise<string> {
           errorMessage: message,
         },
       });
-  
-      throw error;
+
+      throw new Error(
+        `Sandbox recovery failed for attempt ${attemptId}: ${message}`,
+      );
     }
+
+    // Only PROVISIONING sessions need workspace initialization.
+    if (existingSession.status === 'PROVISIONING') {
+      await this.workspaceInitializer.initialize(
+        session.sandboxId,
+        workspaceConfig,
+      );
+      this.logger.log(`[WORKSPACE] Initialized for attempt ${attemptId}`);
+    }
+
+    await this.prisma.attemptExecutionSession.update({
+      where: { attemptId },
+      data: {
+        status: 'READY',
+        lastActivityAt: new Date(),
+        errorMessage: null,
+      },
+    });
+
+    return session.sandboxId;
   }
 
+  if (
+    existingSession &&
+    existingSession.status !== 'PROVISIONING'
+  ) {
+    throw new Error(
+      `Cannot provision sandbox for attempt ${attemptId} ` +
+        `from status ${existingSession.status}`,
+    );
+  }
+
+  await this.prisma.attemptExecutionSession.upsert({
+    where: { attemptId },
+    create: {
+      attemptId,
+      status: 'PROVISIONING',
+    },
+    update: {
+      status: 'PROVISIONING',
+      errorMessage: null,
+    },
+  });
+
+  try {
+    this.logger.log(`[SANDBOX] Creating new container for attempt ${attemptId}`);
+    const session = await this.sandboxManager.createSession(attemptId);
+
+    // Save the container ID but keep the session PROVISIONING.
+    await this.prisma.attemptExecutionSession.update({
+      where: { attemptId },
+      data: {
+        containerId: session.sandboxId,
+        status: 'PROVISIONING',
+      },
+    });
+
+    // Initialize before making the session available to commands.
+    await this.workspaceInitializer.initialize(
+      session.sandboxId,
+      workspaceConfig,
+    );
+
+    await this.prisma.attemptExecutionSession.update({
+      where: { attemptId },
+      data: {
+        status: 'READY',
+        lastActivityAt: new Date(),
+        errorMessage: null,
+      },
+    });
+
+    return session.sandboxId;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : String(error);
+
+    await this.prisma.attemptExecutionSession.update({
+      where: { attemptId },
+      data: {
+        status: 'FAILED',
+        errorMessage: message,
+      },
+    });
+
+    throw error;
+  }
+}
   private async validateJobData(
     data: unknown,
   ): Promise<ExecuteCommandJobDto> {

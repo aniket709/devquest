@@ -12,19 +12,21 @@ export interface SandboxSession {
     stderr: string;
     exitCode: number;
   }
-  
-  export interface SandboxCommandResult {
-    stdout: string;
-    stderr: string;
-    exitCode: number;
-  }
-
 export interface SandboxPathInspection {
   exists: boolean;
   type: 'FILE' | 'DIRECTORY' | 'SYMLINK' | 'OTHER' | 'MISSING';
   size: number | null;
   permissions: string | null;
   content: string | null;
+  linkTarget: string | null;
+}
+ export interface SandboxFileEntry {
+  path: string;
+  type: 'FILE' | 'DIRECTORY' | 'SYMLINK' | 'OTHER';
+  size: number;
+  permissions: string;
+  modifiedAtMs: number;
+  inode: number;
   linkTarget: string | null;
 }
 
@@ -56,6 +58,14 @@ abstract inspectPath(
   sandboxId: string,
   relativePath: string,
 ): Promise<SandboxPathInspection>;
+
+ /**
+   * Recursively lists filesystem entries inside a directory.
+   */
+ abstract listFiles(
+  sandboxId: string,
+  relativePath: string,
+): Promise<SandboxFileEntry[]>;
 
   
     /**

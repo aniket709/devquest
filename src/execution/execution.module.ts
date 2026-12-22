@@ -6,6 +6,7 @@ import { ExecutionProcessor } from './execution.processor';
 import { SandboxAdapter } from './sandbox/sandbox.interface';
 import { SandboxManagerService } from './sandbox/sandbox-manager.service';
 import { DockerSandboxAdapter } from './sandbox/docker-sandbox.adapter';
+import { WorkspaceInitializerService } from './workspace/workspace-initializer.service';
 
 @Module({
   imports: [
@@ -17,6 +18,7 @@ import { DockerSandboxAdapter } from './sandbox/docker-sandbox.adapter';
     SandboxManagerService,
     DockerSandboxAdapter,
     ExecutionProcessor,
+    WorkspaceInitializerService,
     {
       provide: SandboxAdapter,
       useExisting: DockerSandboxAdapter,

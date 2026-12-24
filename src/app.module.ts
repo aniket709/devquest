@@ -11,6 +11,8 @@ import { AttemptsModule } from './attempts/attempts.module';
 import { ProgressModule } from './progress/progress.module';
 import { LeaderboardModule } from './leaderboard/leaderboard.module';
 import { ConfigModule } from '@nestjs/config';
+import { AdminUsersController } from './admin/users/admin-users.controller';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -25,7 +27,9 @@ import { ConfigModule } from '@nestjs/config';
          ChallengesModule,
           AttemptsModule,
            ProgressModule,
-            LeaderboardModule],
+            LeaderboardModule,
+            AdminModule,
+          ],
   controllers: [AppController],
   providers: [AppService],
 })

@@ -59,11 +59,11 @@ export class AttemptsService {
         throw new NotFoundException('Challenge attempt not found');
       }
 
-      if (attempt.isCompleted) {
-        throw new BadRequestException(
-          'Cannot execute commands on a completed attempt',
-        );
-      }
+      // if (attempt.isCompleted) {
+      //   throw new BadRequestException(
+      //     'Cannot execute commands on a completed attempt',
+      //   );
+      // }
 
       const lastExecution = await tx.commandExecution.findFirst({
         where: { attemptId },

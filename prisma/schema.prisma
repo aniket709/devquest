@@ -12,6 +12,11 @@ datasource db {
   provider = "postgresql"
 }
 
+enum UserRole {
+  USER
+  ADMIN
+}
+
 model User {
   id            String  @id @default(cuid())
   name          String
@@ -20,10 +25,16 @@ model User {
   googleId      String? @unique
   emailVerified Boolean @default(false)
 
+  role     UserRole @default(USER)
+  isActive Boolean  @default(true)
+
   totalXp           Int                 @default(0)
   challengeProgress ChallengeProgress[]
   challengeAttempts ChallengeAttempt[]
   xpTransactions    XPTransaction[]
+
+  adminActionsPerformed AdminAuditLog[] @relation("AdminAuditActor")
+  adminActionsReceived  AdminAuditLog[] @relation("AdminAuditTarget")
 
   sessions Session[]
 
@@ -47,6 +58,30 @@ model Session {
   updatedAt DateTime @updatedAt
 
   @@index([userId])
+}
+model AdminAuditLog {
+  id          String   @id @default(cuid())
+  actorUserId String
+  targetUserId String
+
+  action      String
+  details     Json?
+
+  ipAddress   String?
+  userAgent   String?
+
+  actor User @relation( "AdminAuditActor",   fields: [actorUserId],  references: [id],  onDelete: Restrict)
+
+  target User @relation("AdminAuditTarget",fields: [targetUserId], references: [id],onDelete: Restrict)
+   
+  
+  
+
+  createdAt DateTime @default(now())
+
+  @@index([actorUserId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@index([action, createdAt])
 }
 
 enum Difficulty {

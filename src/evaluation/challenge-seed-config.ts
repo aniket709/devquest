@@ -1,4 +1,5 @@
 import { ChallengeEvaluationType } from '../generated/prisma/client';
+import { WorkspaceProcessType } from '../execution/workspace/workspace.types';
 
 type JsonValue =
   | string
@@ -22,30 +23,33 @@ interface SeedFile {
   
   type SeedFileValue = string | SeedFile;
   
-  const workspace = (
-    files: Record<string, SeedFileValue> = {},
-    directories: string[] = [],
-  ): JsonValue => ({
-    version: 1,
-    files: Object.entries(files).map(([path, value]) => {
-      if (typeof value === 'string') {
-        return {
-          path,
-          content: value,
-        };
-      }
-  
+ 
+const workspace = (
+  files: Record<string, SeedFileValue> = {},
+  directories: string[] = [],
+  processes: JsonValue[] = [],
+): JsonValue => ({
+  version: 1,
+  files: Object.entries(files).map(([path, value]) => {
+    if (typeof value === 'string') {
       return {
         path,
-        content: value.content,
-        ...(value.permissions
-          ? { permissions: value.permissions }
-          : {}),
+        content: value,
       };
-    }),
-    directories: directories.map((path) => ({ path })),
-  });
-  
+    }
+
+    return {
+      path,
+      content: value.content,
+      ...(value.permissions
+        ? { permissions: value.permissions }
+        : {}),
+    };
+  }),
+  directories: directories.map((path) => ({ path })),
+  ...(processes.length > 0 ? { processes } : {}),
+});
+
   const fs = (
     checks: JsonValue[],
     files: Record<string, SeedFileValue> = {},
@@ -76,11 +80,16 @@ interface SeedFile {
     workspaceConfig: workspace(files, directories),
   });
   
-  const processCheck = (checks: JsonValue[]): ChallengeSeedConfig => ({
+
+  const processCheck = (
+    checks: JsonValue[],
+    processes: JsonValue[] = [],
+  ): ChallengeSeedConfig => ({
     evaluationType: ChallengeEvaluationType.LINUX_PROCESS,
     evaluationConfig: { version: 1, checks },
-    workspaceConfig: workspace(),
+    workspaceConfig: workspace({}, [], processes),
   });
+  
   
 
 export const challengeSeedConfigs: Record<string, ChallengeSeedConfig> = {
@@ -452,13 +461,23 @@ export const challengeSeedConfigs: Record<string, ChallengeSeedConfig> = {
     },
   ]),
 
-  'find-a-process': processCheck([
-    {
-      type: 'PROCESS_NAME_RUNNING',
-      processName: 'nginx',
-      label: 'Find the nginx process',
-    },
-  ]),
+
+  'find-a-process': processCheck(
+    [
+      {
+        type: 'PROCESS_NAME_RUNNING',
+        processName: 'nginx',
+        label: 'Find the nginx process',
+      },
+    ],
+    [
+      {
+        type: WorkspaceProcessType.NAMED_SLEEP,
+        name: 'nginx',
+      },
+    ],
+  ),
+  
 
   'check-disk-space': output([
     {
@@ -665,21 +684,41 @@ export const challengeSeedConfigs: Record<string, ChallengeSeedConfig> = {
     },
   ]),
 
-  'terminate-a-process': processCheck([
+ 
+'terminate-a-process': processCheck(
+  [
     {
       type: 'PID_FILE_PROCESS_STOPPED',
       pidFile: 'target.pid',
       label: 'The target process must be stopped',
     },
-  ]),
+  ],
+  [
+    {
+      type: WorkspaceProcessType.PID_SLEEP,
+      pidFile: 'target.pid',
+    },
+  ],
+),
 
-  'find-process-by-port': processCheck([
+
+ 
+'find-process-by-port': processCheck(
+  [
     {
       type: 'PORT_LISTENING',
       port: 8080,
       label: 'Find the process listening on TCP port 8080',
     },
-  ]),
+  ],
+  [
+    {
+      type: WorkspaceProcessType.TCP_LISTENER,
+      port: 8080,
+    },
+  ],
+),
+
 
   'analyze-file-differences': output([
     {

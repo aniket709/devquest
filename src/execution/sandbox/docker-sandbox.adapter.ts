@@ -17,6 +17,18 @@ import {
     SandboxFileEntry,
   } from './sandbox.interface';
   
+  export interface DockerManagedContainerMetric {
+    id: string;
+    name: string;
+    state: string;
+    status: string;
+    attemptId: string | null;
+    memoryUsageBytes: number | null;
+    memoryLimitBytes: number | null;
+    memoryPercent: number | null;
+    cpuPercent: number | null;
+  }
+
   @Injectable()
   export class DockerSandboxAdapter extends SandboxAdapter {
     private readonly logger = new Logger(DockerSandboxAdapter.name);
@@ -41,7 +53,83 @@ import {
   
       return `devquest-attempt-${hash}`;
     }
-  
+
+  async getManagedContainerMetrics(): Promise<
+  DockerManagedContainerMetric[]
+> {
+  const containers = await this.docker.listContainers({
+    all: true,
+    filters: {
+      label: ['devquest.managed=true'],
+    },
+  });
+
+  return Promise.all(
+    containers.map(async (containerInfo) => {
+      const metric: DockerManagedContainerMetric = {
+        id: containerInfo.Id,
+        name: (containerInfo.Names[0] ?? '').replace(/^\//, ''),
+        state: containerInfo.State,
+        status: containerInfo.Status,
+        attemptId:
+          containerInfo.Labels?.['devquest.attemptId'] ?? null,
+        memoryUsageBytes: null,
+        memoryLimitBytes: null,
+        memoryPercent: null,
+        cpuPercent: null,
+      };
+
+      // Stopped containers have no live resource stats.
+      if (containerInfo.State !== 'running') {
+        return metric;
+      }
+
+      try {
+        const stats = (await this.docker
+          .getContainer(containerInfo.Id)
+          .stats({ stream: false })) as any;
+
+        const memoryUsage = Number(stats.memory_stats?.usage ?? 0);
+        const memoryLimit = Number(stats.memory_stats?.limit ?? 0);
+
+        metric.memoryUsageBytes = memoryUsage;
+        metric.memoryLimitBytes = memoryLimit;
+        metric.memoryPercent =
+          memoryLimit > 0 ? (memoryUsage / memoryLimit) * 100 : null;
+
+        const cpuUsage = Number(
+          stats.cpu_stats?.cpu_usage?.total_usage ?? 0,
+        );
+        const previousCpuUsage = Number(
+          stats.precpu_stats?.cpu_usage?.total_usage ?? 0,
+        );
+        const systemUsage = Number(
+          stats.cpu_stats?.system_cpu_usage ?? 0,
+        );
+        const previousSystemUsage = Number(
+          stats.precpu_stats?.system_cpu_usage ?? 0,
+        );
+
+        const cpuDelta = cpuUsage - previousCpuUsage;
+        const systemDelta = systemUsage - previousSystemUsage;
+
+        const onlineCpus =
+          Number(stats.cpu_stats?.online_cpus) ||
+          stats.cpu_stats?.cpu_usage?.percpu_usage?.length ||
+          1;
+
+        if (cpuDelta >= 0 && systemDelta > 0) {
+          metric.cpuPercent =
+            (cpuDelta / systemDelta) * onlineCpus * 100;
+        }
+      } catch {
+        // Preserve the container entry if Docker cannot provide its stats.
+      }
+
+      return metric;
+    }),
+  );
+}
     async createSession(attemptId: string): Promise<SandboxSession> {
       if (!attemptId?.trim()) {
         throw new Error('Attempt ID is required');

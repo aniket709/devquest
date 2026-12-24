@@ -11,60 +11,66 @@ export class ChallengesService {
     constructor(private readonly  prisma: PrismaService ){}
     
     async findAll(query: GetChallengesQueryDto) {
-        const { page, limit,difficulty } = query;
-        const skip = (page - 1) * limit;
+      const { page, limit, difficulty, search } = query;
+      const skip = (page - 1) * limit;
     
-        const where = {
-            isPublished: true,
+      const where: Prisma.ChallengeWhereInput = {
+        isPublished: true,
+        category: {
+          isPublished: true,
+        },
+        ...(difficulty && { difficulty }),
+        ...(search?.trim() && {
+          title: {
+            contains: search.trim(),
+            mode: 'insensitive',
+          },
+        }),
+      };
+    
+      const [data, total] = await this.prisma.$transaction([
+        this.prisma.challenge.findMany({
+          where,
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            title: true,
+            slug: true,
+            description: true,
+            difficulty: true,
+            xpReward: true,
             category: {
-              isPublished: true,
-            },
-            ...(difficulty && { difficulty }),
-          };
-    
-        const [data, total] = await this.prisma.$transaction([
-          this.prisma.challenge.findMany({
-            where,
-            skip,
-            take: limit,
-            select: {
-              id: true,
-              title: true,
-              slug: true,
-              description: true,
-              difficulty: true,
-              xpReward: true,
-              category: {
-                select: {
-                  id: true,
-                  name: true,
-                  slug: true,
-                },
+              select: {
+                id: true,
+                name: true,
+                slug: true,
               },
             },
-            orderBy: [
-              { category: { sortOrder: 'asc' } },
-              { sortOrder: 'asc' },
-              { createdAt: 'desc' },
-            ],
-          }),
-          this.prisma.challenge.count({ where }),
-        ]);
-    
-        const totalPages = Math.ceil(total / limit);
-    
-        return {
-          data,
-          meta: {
-            total,
-            page,
-            limit,
-            totalPages,
-            hasNextPage: page < totalPages,
-            hasPreviousPage: page > 1,
           },
-        };
-      }
+          orderBy: [
+            { category: { sortOrder: 'asc' } },
+            { sortOrder: 'asc' },
+            { createdAt: 'desc' },
+          ],
+        }),
+        this.prisma.challenge.count({ where }),
+      ]);
+    
+      const totalPages = Math.ceil(total / limit);
+    
+      return {
+        data,
+        meta: {
+          total,
+          page,
+          limit,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        },
+      };
+    }
 
     async findBySlug(slug: string): Promise<ChallengeDetailResponseDto> {
     const challenge = await this.prisma.challenge.findFirst({
@@ -227,6 +233,7 @@ export class ChallengesService {
       throw error;
     }
      }
+     
   
 
   

@@ -153,5 +153,29 @@ import {
         await this.redis.quit();
       }
     }
+    getClient(): Redis {
+      return this.redis;
+    }
+    async recordJobCompleted(workerName: string): Promise<void> {
+      const key = `devquest:workers:${workerName}:activity`;
+      const now = new Date().toISOString();
+    
+      await this.redis
+        .multi()
+        .hincrby(key, 'completed', 1)
+        .hset(key, 'lastSuccessfulJobAt', now)
+        .exec();
+    }
+    
+    async recordJobFailed(workerName: string): Promise<void> {
+      const key = `devquest:workers:${workerName}:activity`;
+      const now = new Date().toISOString();
+    
+      await this.redis
+        .multi()
+        .hincrby(key, 'failed', 1)
+        .hset(key, 'lastFailedJobAt', now)
+        .exec();
+    }
   }
   

@@ -39,8 +39,11 @@ import { AuthenticatedRequest } from 'src/auth/interfaces/authenticated-request.
     @ApiOperation({
       summary: 'Get published challenges with pagination',
     })
-    findAll(@Query() query: GetChallengesQueryDto) {
-      return this.challengesService.findAll(query);
+    findAll(
+      @Query() query: GetChallengesQueryDto,
+      @Req() req: AuthenticatedRequest,
+    ) {
+      return this.challengesService.findAll(query,);
     }
 
     @Get(':slug')
@@ -84,6 +87,8 @@ startChallenge(
     req.user.id,
   );
 }
+
+
 
 
   

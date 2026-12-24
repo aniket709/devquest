@@ -9,6 +9,8 @@ import { LinuxCommandOutputEvaluator } from './evaluators/linux-command-output.e
 import { EvaluationProcessor } from './evaluation.processor';
 import { LinuxArchiveEvaluator } from './evaluators/linux-archive.evaluator';
 import { LinuxProcessEvaluator } from './evaluators/linux-process.evaluator';
+import { RedisLockService } from '../redis/redis-lock.service';
+import { WorkerHeartbeatService } from '../worker/worker-heartbeat.service';
 
 import {
   CHALLENGE_EVALUATORS,
@@ -21,6 +23,7 @@ import {
     BullModule.registerQueue({
       name: 'challenge-evaluation',
     }),
+    
   ],
 
   providers: [
@@ -28,7 +31,6 @@ import {
     LinuxCommandOutputEvaluator,
     LinuxArchiveEvaluator,
     LinuxProcessEvaluator,
-
     {
       provide: CHALLENGE_EVALUATORS,
       useFactory: (
@@ -45,6 +47,8 @@ import {
       inject: [
         LinuxFilesystemEvaluator,
         LinuxCommandOutputEvaluator,
+        LinuxArchiveEvaluator,
+        LinuxProcessEvaluator,
       ],
     },
 

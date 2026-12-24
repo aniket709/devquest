@@ -4,6 +4,7 @@ import { createHash } from 'crypto';
 
 import { SandboxManagerService } from '../sandbox/sandbox-manager.service';
 import { validateWorkspaceConfig } from './workspace-config.validator';
+import { WorkspaceProcessType } from './workspace.types';
 
 const MARKER_PATH = '/tmp/.devquest-workspace-initialized';
 const INITIALIZATION_TIMEOUT_MS = 20_000;
@@ -91,6 +92,67 @@ export class WorkspaceInitializerService {
         );
       }
     }
+
+
+    // Start challenge-specific background processes.
+    for (const process of config.processes ?? []) {
+      switch (process.type) {
+        case WorkspaceProcessType.NAMED_SLEEP: {
+          const name = process.name!;
+          const encodedName = Buffer.from(name, 'utf8').toString('base64');
+        
+          commands.push(
+            `process_name="$(printf '%s' '${encodedName}' | base64 -d)"`,
+            '/usr/local/bin/devquest-named-process "$process_name" </dev/null >/dev/null 2>&1 &',
+            'process_pid=$!',
+            'process_started=0',
+            'for attempt in $(seq 1 20); do',
+            '  if [ "$(ps -o comm= -p "$process_pid" 2>/dev/null | tr -d " ")" = "$process_name" ]; then process_started=1; break; fi',
+            '  sleep 0.1',
+            'done',
+            'if [ "$process_started" -ne 1 ]; then echo "Named process failed to start"; exit 1; fi',
+          );
+        
+          break;
+        }
+
+        case WorkspaceProcessType.PID_SLEEP: {
+          const encodedPath = Buffer.from(
+            process.pidFile!,
+            'utf8',
+          ).toString('base64');
+
+          commands.push(
+            `pid_file="$(printf '%s' '${encodedPath}' | base64 -d)"`,
+            'pid_target="/workspace/$pid_file"',
+            'mkdir -p -- "$(dirname -- "$pid_target")"',
+            'sleep 86400 </dev/null >/dev/null 2>&1 &',
+            'process_pid=$!',
+            'printf "%s\\n" "$process_pid" > "$pid_target"',
+            'if ! kill -0 "$process_pid" 2>/dev/null; then echo "PID process failed to start"; exit 1; fi',
+          );
+
+          break;
+        }
+
+        case WorkspaceProcessType.TCP_LISTENER: {
+          const port = process.port!;
+
+          commands.push(
+            `nc -l ${port} </dev/null >/dev/null 2>&1 &`,
+            'listener_started=0',
+            'for attempt in $(seq 1 20); do',
+            `  if ss -ltnH | awk '$4 ~ /:${port}$/ { found=1 } END { exit !found }'; then listener_started=1; break; fi`,
+            '  sleep 0.1',
+            'done',
+            'if [ "$listener_started" -ne 1 ]; then echo "TCP listener failed to start"; exit 1; fi',
+          );
+
+          break;
+        }
+      }
+    }
+
 
     // Write the initialization marker only after successful setup.
     commands.push(

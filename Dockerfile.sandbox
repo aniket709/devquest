@@ -1,3 +1,17 @@
+
+FROM ubuntu:24.04 AS process-helper-builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY src/execution/workspace/named-process.c /tmp/named-process.c
+
+RUN gcc -O2 -Wall -Wextra \
+    -o /named-process /tmp/named-process.c
+
+
 FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -11,6 +25,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gawk \
     util-linux \
     procps \
+    iproute2 \
+    netcat-openbsd \
     file \
     less \
     nano \
@@ -22,7 +38,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-# Create a non-root user for challenge execution.
+COPY --from=process-helper-builder /named-process /usr/local/bin/devquest-named-process
+
 RUN groupadd --gid 10001 developer \
     && useradd \
         --uid 10001 \
@@ -38,5 +55,4 @@ USER developer
 
 WORKDIR /workspace
 
-# Keep the container alive while commands are submitted.
 CMD ["sleep", "infinity"]

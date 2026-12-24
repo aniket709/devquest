@@ -27,7 +27,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!payload.sub || !payload.sid) {
       throw new UnauthorizedException('Invalid access token');
     }
-
+  
     const session = await this.prisma.session.findFirst({
       where: {
         id: payload.sid,
@@ -38,14 +38,29 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         },
       },
     });
-
+  
     if (!session) {
       throw new UnauthorizedException('Session expired or revoked');
     }
-
+  
+    const user = await this.prisma.user.findUnique({
+      where: { id: payload.sub },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        isActive: true,
+      },
+    });
+  
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Account is inactive or suspended');
+    }
+  
     return {
-      id: payload.sub,
-      email: payload.email,
+      id: user.id,
+      email: user.email,
+      role: user.role,
       sessionId: payload.sid,
     };
   }

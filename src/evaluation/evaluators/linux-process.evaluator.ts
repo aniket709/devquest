@@ -128,43 +128,53 @@ import {
           command = `pgrep -x -- ${this.shellQuote(check.processName!)}`;
           break;
   
-        case ProcessCheckType.PROCESS_NAME_NOT_RUNNING:
-          command = `! pgrep -x -- ${this.shellQuote(check.processName!)}`;
-          break;
-  
+          case ProcessCheckType.PROCESS_NAME_NOT_RUNNING:
+            command =
+              `if pgrep -x -- ${this.shellQuote(check.processName!)} >/dev/null 2>&1; ` +
+              `then exit 1; else status=$?; [ "$status" -eq 1 ]; fi`;
+            break;
+
         case ProcessCheckType.PORT_LISTENING:
-          command =
-            `ss -ltnH | awk '$4 ~ /:${check.port}$/ { found=1 } ` +
-            'END { exit !found }';
-          break;
+  command =
+    `listeners=$(ss -ltnH) || exit 2; ` +
+    `printf '%s\\n' "$listeners" | ` +
+    `awk '$4 ~ /:${check.port}$/ { found=1 } END { exit !found }'`;
+  break;
+
   
         case ProcessCheckType.PORT_NOT_LISTENING:
-          command =
-            `ss -ltnH | awk '$4 ~ /:${check.port}$/ { found=1 } ` +
-            'END { exit found }';
-          break;
+  command =
+    `listeners=$(ss -ltnH) || exit 2; ` +
+    `printf '%s\\n' "$listeners" | ` +
+    `awk '$4 ~ /:${check.port}$/ { found=1 } END { exit found }'`;
+  break;
   
-        case ProcessCheckType.PID_FILE_PROCESS_RUNNING: {
-          const path = this.shellQuote(check.pidFile!);
+  case ProcessCheckType.PID_FILE_PROCESS_RUNNING: {
+    const path = this.shellQuote(check.pidFile!);
   
-          command =
-            `cd /workspace && ` +
-            `pid=$(cat -- ${path}) && ` +
-            `case "$pid" in ''|*[!0-9]*) exit 2;; esac && ` +
-            `kill -0 "$pid" 2>/dev/null`;
-          break;
-        }
+    command =
+      `cd /workspace && ` +
+      `pid=$(cat -- ${path}) && ` +
+      `case "$pid" in ''|*[!0-9]*) exit 2;; esac && ` +
+      `kill -0 "$pid" 2>/dev/null && ` +
+      `state=$(ps -o stat= -p "$pid" 2>/dev/null || true) && ` +
+      `case "$state" in ''|Z*) exit 1;; *) exit 0;; esac`;
+    break;
+  }
   
-        case ProcessCheckType.PID_FILE_PROCESS_STOPPED: {
-          const path = this.shellQuote(check.pidFile!);
+       
+  case ProcessCheckType.PID_FILE_PROCESS_STOPPED: {
+    const path = this.shellQuote(check.pidFile!);
   
-          command =
-            `cd /workspace && ` +
-            `pid=$(cat -- ${path}) && ` +
-            `case "$pid" in ''|*[!0-9]*) exit 2;; esac && ` +
-            `! kill -0 "$pid" 2>/dev/null`;
-          break;
-        }
+    command =
+      `cd /workspace && ` +
+      `pid=$(cat -- ${path}) && ` +
+      `case "$pid" in ''|*[!0-9]*) exit 2;; esac && ` +
+      `state=$(ps -o stat= -p "$pid" 2>/dev/null || true) && ` +
+      `case "$state" in ''|Z*) exit 0;; *) exit 1;; esac`;
+    break;
+  }
+
   
         case ProcessCheckType.PROCESS_TREE_CONTAINS:
           command =

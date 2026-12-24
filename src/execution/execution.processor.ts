@@ -1,6 +1,6 @@
 
 import { Logger } from '@nestjs/common';
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import {OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job,UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisLockService, AttemptLock } from '../redis/redis-lock.service';
@@ -28,6 +28,42 @@ export class ExecutionProcessor extends WorkerHost {
   ) {
     super();
   }
+
+  @OnWorkerEvent('completed')
+async onCompleted(job: Job): Promise<void> {
+  try {
+    await this.redisLock.recordJobCompleted('execution');
+  } catch (error) {
+    this.logger.error(
+      'Failed to record execution worker completion metrics',
+      error instanceof Error ? error.stack : String(error),
+    );
+  }
+}
+
+@OnWorkerEvent('failed')
+async onFailed(job: Job, error: Error): Promise<void> {
+  const maxAttempts = job.opts.attempts ?? 1;
+
+  const isFinalFailure =
+    error.name === 'UnrecoverableError' ||
+    job.attemptsMade >= maxAttempts;
+
+  if (!isFinalFailure) {
+    return;
+  }
+
+  try {
+    await this.redisLock.recordJobFailed('execution');
+  } catch (metricError) {
+    this.logger.error(
+      'Failed to record execution worker failure metrics',
+      metricError instanceof Error
+        ? metricError.stack
+        : String(metricError),
+    );
+  }
+}
 
   async process(job: Job<ExecuteCommandJobDto>): Promise<void> {
     const data = await this.validateJobData(job.data);
@@ -242,10 +278,6 @@ export class ExecutionProcessor extends WorkerHost {
     }
   }
 
-  
-
-
- 
 /**
  * Serializes commands belonging to the same attempt.
  *
